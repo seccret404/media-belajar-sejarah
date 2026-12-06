@@ -1,17 +1,1 @@
-curl -sS -X POST "https://ollama.com/api/chat" \
-  -H "Authorization: Bearer 5c2dc266d9444dc6a1d810da91ed27a5.ShFqtNmKDuREDl_-co3Ufvb-" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gpt-oss:20b",
-    "messages": [
-      {
-        "role": "user",
-        "content": "Halo, apakah kamu aktif? Jawab dalam bahasa Indonesia."
-      }
-    ],
-    "stream": false
-  }' | python3 -m json.tool
-
-
-
-  f1d2b1c625644fe8b7f415c8030c3634.6tVbiiT0VVn8qyrq-A4YGlOj
+docker exec mbs sh -c 'curl -sS https://ollama.com/api/chat -H "Authorization: Bearer badc18a541c1498281ee3ca43f2ad44d.UyrBnCi1jnz-Vsq8liFXSBL8" -H "Content-Type: application/json" -d '\''{"model":"gemma4:31b","messages":[{"role":"user","content":"Balas: Ollama API berhasil"}],"stream":false}'\'''

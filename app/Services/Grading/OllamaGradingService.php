@@ -5,75 +5,113 @@ namespace App\Services\Grading;
 use App\Models\Kuis;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 use Throwable;
 
 class OllamaGradingService implements GradingService
 {
+    protected const int MAX_ATTEMPTS = 3;
+
     public function grade(Kuis $kuis, string $jawabanSiswa): GradingResult
     {
-        try {
-            $baseUrl = rtrim(
-                (string) config('services.ollama.url'),
-                '/'
-            );
+        $baseUrl = rtrim(
+            (string) config('services.ollama.url'),
+            '/'
+        );
 
-            $endpoint = str_ends_with($baseUrl, '/chat/completions')
-                ? $baseUrl
-                : $baseUrl . '/chat/completions';
+        $endpoint = str_ends_with($baseUrl, '/chat/completions')
+            ? $baseUrl
+            : $baseUrl . '/chat/completions';
 
-            $response = Http::withToken(
-                (string) config('services.ollama.key')
-            )
-                ->acceptJson()
-                ->timeout(120)
-                ->retry(2, 1000)
-                ->post($endpoint, [
-                    'model' => config('services.ollama.model'),
-                    'stream' => false,
-                    'max_tokens' => 2048,
-                    'messages' => [
-                        [
-                            'role' => 'system',
-                            'content' => $this->systemPrompt(),
-                        ],
-                        [
-                            'role' => 'user',
-                            'content' => $this->userPrompt(
-                                $kuis,
-                                $jawabanSiswa
-                            ),
-                        ],
-                    ],
-                ])
-                ->throw();
+        $payload = [
+            'model' => config('services.ollama.model'),
+            'stream' => false,
+            'max_tokens' => 2048,
+            'messages' => [
+                [
+                    'role' => 'system',
+                    'content' => $this->systemPrompt(),
+                ],
+                [
+                    'role' => 'user',
+                    'content' => $this->userPrompt(
+                        $kuis,
+                        $jawabanSiswa
+                    ),
+                ],
+            ],
+        ];
 
-            $review = $this->cleanReview(
-                (string) data_get(
-                    $response->json(),
-                    'choices.0.message.content',
-                    ''
+        $lastException = null;
+
+        for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
+            try {
+                $response = Http::withToken(
+                    (string) config('services.ollama.key')
                 )
-            );
+                    ->acceptJson()
+                    ->timeout(120)
+                    ->post($endpoint, $payload);
 
-            if ($review !== '') {
-                return new GradingResult(review: $review);
+                $response->throw();
+
+                $json = $response->json();
+
+                $review = $this->cleanReview(
+                    (string) data_get(
+                        $json,
+                        'choices.0.message.content',
+                        ''
+                    )
+                );
+
+                if ($review !== '') {
+                    Log::info('Penilaian AI NVIDIA berhasil.', [
+                        'kuis_id' => $kuis->id,
+                        'attempt' => $attempt,
+                        'model' => config('services.ollama.model'),
+                    ]);
+
+                    return new GradingResult(review: $review);
+                }
+
+                $finishReason = data_get(
+                    $json,
+                    'choices.0.finish_reason'
+                );
+
+                $lastException = new RuntimeException(
+                    'Respons NVIDIA kosong. Finish reason: '
+                    . ($finishReason ?? 'unknown')
+                );
+
+                Log::warning('Penilaian AI NVIDIA menghasilkan respons kosong.', [
+                    'kuis_id' => $kuis->id,
+                    'attempt' => $attempt,
+                    'finish_reason' => $finishReason,
+                    'model' => config('services.ollama.model'),
+                ]);
+            } catch (Throwable $e) {
+                $lastException = $e;
+
+                Log::warning('Percobaan penilaian AI NVIDIA gagal.', [
+                    'kuis_id' => $kuis->id,
+                    'attempt' => $attempt,
+                    'error' => $e->getMessage(),
+                ]);
             }
 
-            Log::warning('Penilaian AI: respons NVIDIA kosong.', [
-                'finish_reason' => data_get(
-                    $response->json(),
-                    'choices.0.finish_reason'
-                ),
-                'model' => config('services.ollama.model'),
-            ]);
-        } catch (Throwable $e) {
-            Log::error('Penilaian AI NVIDIA gagal.', [
-                'error' => $e->getMessage(),
-            ]);
+            if ($attempt < self::MAX_ATTEMPTS) {
+                sleep(1);
+            }
         }
 
-        return new GradingResult(
-            review: 'Penilaian otomatis gagal diproses. Jawaban ini perlu ditinjau ulang oleh guru.',
+        throw new RuntimeException(
+            'Penilaian AI NVIDIA gagal setelah '
+            . self::MAX_ATTEMPTS
+            . ' percobaan.',
+            0,
+            $lastException
         );
     }
 
@@ -130,7 +168,13 @@ PROMPT;
     protected function cleanReview(string $content): string
     {
         $content = trim($content);
-        $content = preg_replace('/^```[a-z]*\n?|\n?```$/i', '', $content) ?? $content;
+
+        $content = preg_replace(
+            '/^```[a-z]*\n?|\n?```$/i',
+            '',
+            $content
+        ) ?? $content;
+
         $content = trim($content, " \t\n\r\0\x0B\"'");
 
         return trim($content);
